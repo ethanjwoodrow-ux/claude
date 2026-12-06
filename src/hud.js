@@ -4,7 +4,7 @@
 // is one entry in HUD_BUTTONS, used for both drawing and hit-testing, so the
 // two can never drift apart. Sizes scale with `hs` in fullscreen.
 
-let gameOX = 0, gameOY = 0, gameDS = 2;
+let gameOX = 0, gameOY = 0, gameDS = 2, resetArmedUntil = 0;
 const FONT = '"Courier New",monospace';
 
 function hudLayout() {
@@ -49,8 +49,11 @@ const HUD_BUTTONS = [
     draw(d, r, L) { drawBtn(d, r, 'rgba(50,70,110,0.9)', '#6090CC', (fullscreen || document.fullscreenElement) ? '⊠' : '⊞', '#A0C8FF', 11 * L.hs); },
     click() { toggleFullscreen(); } },
   { id: 'reset', rect: L => [L.ox + L.gw - 46 * L.hs, L.oy + 4 * L.hs, 20 * L.hs, 16 * L.hs],
-    draw(d, r, L) { drawBtn(d, r, 'rgba(80,20,20,0.85)', 'rgba(200,60,60,0.7)', '↺', '#FF9090', 11 * L.hs); },
-    click() { if (window.confirm('Reset ALL progress and start over?')) hardReset(); } },
+    draw(d, r, L) { const armed = Date.now() < resetArmedUntil; drawBtn(d, r, armed ? 'rgba(200,30,30,0.95)' : 'rgba(80,20,20,0.85)', 'rgba(200,60,60,0.7)', armed ? '!' : '↺', '#FFB0B0', 11 * L.hs); },
+    click() {   // tap twice within 3s to reset (confirm() is unavailable in sandboxed pages)
+      if (Date.now() < resetArmedUntil) { hardReset(); return; }
+      resetArmedUntil = Date.now() + 3000; showToast('↺ Tap reset again within 3s to wipe ALL progress');
+    } },
   { id: 'mode', rect: L => [L.ox + 4 * L.hs, L.oy + L.gh - 20 * L.hs, 62 * L.hs, 15 * L.hs],
     draw(d, r, L) { const m = MODES[S.mode]; drawBtn(d, r, m.col + 'DD', '#FFFFFF55', `${m.icon} ${m.name}`, '#FFF', 7.5 * L.hs); },
     click() { S.mode = MODE_ORDER[(MODE_ORDER.indexOf(S.mode) + 1) % MODE_ORDER.length]; showToast(MODES[S.mode].tip); } },
