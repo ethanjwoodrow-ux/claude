@@ -70,7 +70,7 @@ let win, tray;
 
 function createWindow() {
   const { width: sw, height: sh } = screen.getPrimaryDisplay().workAreaSize;
-  const W = 270, H = 340;
+  const W = 320, H = 400;
 
   win = new BrowserWindow({
     width: W, height: H,

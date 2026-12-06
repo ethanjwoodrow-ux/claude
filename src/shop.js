@@ -13,7 +13,7 @@ function costHtml(c) {
 }
 
 function tabUpgrades() {
-  let h = '<div class="grid3">';
+  let h = '<div class="grid2">';
   for (const u of UPGRADES) {
     const lv = S.upg[u.id], c = upgradeCost(u);
     const cls = !c ? 'card maxed' : canAfford(c) ? 'card' : 'card locked';
@@ -75,6 +75,7 @@ function tabResearch() {
 function refreshShop(force) {
   const shop = document.getElementById('shop');
   if (!force && !shop.classList.contains('open')) return;
+  document.getElementById('shop-title').textContent = COLONY_TITLES[Math.min(COLONY_TITLES.length - 1, S.prestige)] + (S.prestige ? ' ' + '★'.repeat(Math.min(5, S.prestige)) : '');
   document.getElementById('shop-food').textContent = `🍎 ${fmt(S.food)}`;
   document.getElementById('shop-rj').textContent = `💜 ${S.rj}`;
   document.getElementById('shop-shards').textContent = `🔶 ${S.clay}  🔷 ${S.crystal}`;

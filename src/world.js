@@ -1,249 +1,286 @@
 'use strict';
 // ── Canvas setup ──────────────────────────────────────────────
-// The world is drawn at 135×170 on `vc`, then scaled onto the window canvas.
+// Game logic works in a 135×170 world. We draw that world straight onto the
+// window canvas with a scale transform (no low-res bitmap), at device pixel
+// ratio, so shapes and text stay smooth at any size.
 const canvas = document.getElementById('c');
 const dctx = canvas.getContext('2d');
-const vc = document.createElement('canvas'); vc.width = VW; vc.height = VH;
-const vctx = vc.getContext('2d');
-let SCALE = 2, fullscreen = false;
+let SCALE = 2, DPR = 1, fullscreen = false;
+const BASE_SCALE = 2.35;   // world scale of the default 320×400 widget
+const IS_ELECTRON = /Electron/i.test(navigator.userAgent);
 
 function resizeCanvas() {
-  canvas.width = window.innerWidth; canvas.height = window.innerHeight;
-  SCALE = Math.min(window.innerWidth / VW, window.innerHeight / VH);
-  const ds = SCALE >= 1 ? Math.floor(SCALE) : SCALE;
-  document.documentElement.style.setProperty('--ui', String(Math.max(1, ds / 2)));
+  DPR = window.devicePixelRatio || 1;
+  const W = window.innerWidth, H = window.innerHeight;
+  canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
+  canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+  SCALE = Math.min(W / VW, H / VH);
+  gameDS = SCALE;
+  gameOX = (W - VW * SCALE) / 2;
+  gameOY = (H - VH * SCALE) / 2;
+  // HTML UI scales with the root font size and is anchored to the game area.
+  const root = document.documentElement.style, gw = VW * SCALE, gh = VH * SCALE;
+  root.fontSize = (16 * Math.max(1, SCALE / BASE_SCALE)) + 'px';
+  root.setProperty('--gx', gameOX + 'px'); root.setProperty('--gy', gameOY + 'px');
+  root.setProperty('--gw', gw + 'px'); root.setProperty('--gh', gh + 'px');
+  root.setProperty('--gb', Math.max(0, H - gameOY - gh) + 'px');
+  staticKey = '';
 }
 window.addEventListener('resize', resizeCanvas);
 
-// ── Colour helpers ────────────────────────────────────────────
+// ── Helpers ───────────────────────────────────────────────────
 function mix(a, b, t) { return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]; }
 function rgb(c, a) { return `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a === undefined ? 1 : a})`; }
+function shade(c, k) { return [c[0] * k, c[1] * k, c[2] * k]; }
 function hash(i) { const s = Math.sin(i * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); }
+function ell(c, x, y, rx, ry, fill, rot) { c.beginPath(); c.ellipse(x, y, rx, ry, rot || 0, 0, Math.PI * 2); c.fillStyle = fill; c.fill(); }
+function circ(c, x, y, r, fill) { ell(c, x, y, r, r, fill); }
+function line(c, x1, y1, x2, y2, w, col) { c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.lineWidth = w; c.strokeStyle = col; c.stroke(); }
+function rrect(c, x, y, w, h, r, fill) { c.beginPath(); c.roundRect(x, y, w, h, r); c.fillStyle = fill; c.fill(); }
 
 const SKY = {
-  dayTop: [72, 140, 214], dayBot: [168, 210, 240],
-  nightTop: [6, 9, 26], nightBot: [24, 28, 62], glow: [240, 120, 60],
+  dayTop: [86, 150, 222], dayBot: [178, 216, 244],
+  nightTop: [8, 12, 34], nightBot: [30, 36, 76], glow: [246, 136, 70],
 };
-const GRASS = { day: [[46, 128, 28], [70, 168, 40], [120, 200, 70]], night: [[14, 44, 8], [22, 62, 12], [38, 90, 22]] };
+const GRASS = { day: [[52, 136, 36], [86, 176, 52]], night: [[18, 52, 22], [30, 74, 34]] };
 const LAYER_COL = {
-  soil: { bg: [74, 44, 18], dot: [52, 30, 10], tunnel: [122, 76, 32], node: [142, 90, 40] },
-  clay: { bg: [112, 56, 20], dot: [80, 38, 12], tunnel: [146, 82, 34], node: [164, 98, 44] },
-  crystal: { bg: [38, 22, 66], dot: [26, 14, 48], tunnel: [84, 58, 132], node: [104, 74, 156] },
+  soil: { bg: [86, 54, 26], dot: [62, 38, 16], tunnel: [140, 96, 52], floor: [166, 120, 70] },
+  clay: { bg: [124, 66, 30], dot: [92, 46, 18], tunnel: [168, 102, 54], floor: [194, 128, 76] },
+  crystal: { bg: [44, 28, 76], dot: [30, 18, 56], tunnel: [96, 72, 150], floor: [130, 104, 190] },
 };
 
-// ── Static layer (soil + tunnels) is cached until the graph changes ─
-const staticLayer = document.createElement('canvas'); staticLayer.width = VW; staticLayer.height = VH;
+// ── Static layer: soil and tunnels, cached at device resolution ─
+const staticLayer = document.createElement('canvas');
 let staticKey = '';
 
-function drawThickLine(c, a, b, w, col) {
-  const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy), n = Math.max(1, Math.ceil(d / 1.2));
-  c.fillStyle = col;
-  for (let i = 0; i <= n; i++) {
-    const t = i / n;
-    c.fillRect(Math.round(a.x + dx * t - w / 2), Math.round(a.y + dy * t - w / 2), w, w);
-  }
-}
-
 function renderStatic() {
-  const key = GR.ver + '|' + depthLimit();
+  const px = SCALE * DPR;
+  const key = GR.ver + '|' + depthLimit() + '|' + px.toFixed(3);
   if (key === staticKey) return;
   staticKey = key;
+  staticLayer.width = Math.ceil(VW * px); staticLayer.height = Math.ceil(VH * px);
   const c = staticLayer.getContext('2d');
-  c.clearRect(0, 0, VW, VH);
+  c.setTransform(px, 0, 0, px, 0, 0);
   const g = S.graph;
-  // Soil bands
+
   const bands = [['soil', SURFACE_Y, SOIL_END], ['clay', SOIL_END, CLAY_END], ['crystal', CLAY_END, VH]];
   for (const [name, y0, y1] of bands) {
     const L = LAYER_COL[name];
-    c.fillStyle = rgb(L.bg); c.fillRect(0, y0, VW, y1 - y0);
-    c.fillStyle = rgb(L.dot);
-    for (let i = 0; i < (y1 - y0) * 1.6; i++) c.fillRect((hash(i + y0 * 7) * VW) | 0, (y0 + hash(i * 3 + y0) * (y1 - y0)) | 0, 1, 1);
+    const gr = c.createLinearGradient(0, y0, 0, y1);
+    gr.addColorStop(0, rgb(shade(L.bg, 1.08))); gr.addColorStop(1, rgb(shade(L.bg, 0.86)));
+    c.fillStyle = gr; c.fillRect(0, y0, VW, y1 - y0);
+    for (let i = 0; i < (y1 - y0) * 1.2; i++) {
+      circ(c, hash(i + y0 * 7) * VW, y0 + hash(i * 3 + y0) * (y1 - y0), 0.35 + hash(i * 5) * 0.45, rgb(L.dot, 0.7));
+    }
   }
-  // Band edges
-  c.fillStyle = 'rgba(0,0,0,0.25)'; c.fillRect(0, SOIL_END, VW, 1); c.fillRect(0, CLAY_END, VW, 1);
-  // Clay pebbles and crystal formations
-  c.fillStyle = 'rgba(200,120,60,0.5)';
-  for (let i = 0; i < 18; i++) c.fillRect((hash(i * 9 + 1) * VW) | 0, (SOIL_END + 3 + hash(i * 5 + 2) * 30) | 0, 2, 1);
+  // Soft wavy boundaries between layers
+  for (const [y, col] of [[SOIL_END, 'rgba(40,20,6,0.35)'], [CLAY_END, 'rgba(20,8,30,0.4)']]) {
+    c.beginPath(); c.moveTo(0, y);
+    for (let x = 0; x <= VW; x += 5) c.lineTo(x, y + Math.sin(x * 0.18) * 0.8);
+    c.lineWidth = 0.8; c.strokeStyle = col; c.stroke();
+  }
+  // Clay pebbles and crystal clusters
+  for (let i = 0; i < 16; i++) ell(c, hash(i * 9 + 1) * VW, SOIL_END + 4 + hash(i * 5 + 2) * 28, 1.2, 0.7, 'rgba(214,140,80,0.45)', hash(i) * 3);
   for (let i = 0; i < 9; i++) {
-    const x = (6 + hash(i * 13 + 4) * (VW - 12)) | 0, y = (CLAY_END + 8 + hash(i * 7 + 5) * 26) | 0;
-    c.fillStyle = 'rgba(130,90,230,0.55)'; c.fillRect(x, y - 4, 2, 5); c.fillRect(x + 2, y - 2, 1, 3); c.fillRect(x - 1, y - 3, 1, 4);
-    c.fillStyle = 'rgba(200,180,255,0.6)'; c.fillRect(x, y - 4, 1, 1);
+    const x = 6 + hash(i * 13 + 4) * (VW - 12), y = CLAY_END + 9 + hash(i * 7 + 5) * 26;
+    for (const [dx, h, w] of [[-1.6, 4, 1.4], [0, 6, 1.8], [1.8, 3.5, 1.3]]) {
+      c.beginPath();
+      c.moveTo(x + dx - w, y); c.lineTo(x + dx - w * 0.6, y - h); c.lineTo(x + dx, y - h - 1.2);
+      c.lineTo(x + dx + w * 0.6, y - h); c.lineTo(x + dx + w, y); c.closePath();
+      c.fillStyle = 'rgba(150,110,240,0.6)'; c.fill();
+      line(c, x + dx - w * 0.2, y - 0.5, x + dx - w * 0.2, y - h + 0.3, 0.35, 'rgba(230,215,255,0.6)');
+    }
   }
-  // Locked depth: darken and mark everything below the current dig limit.
+  // Depth not yet unlocked: darkened, with a dashed line
   const lim = depthLimit() + 5;
-  if (lim < VH) {
+  if (!S.research.crystalEx) {
     c.fillStyle = 'rgba(0,0,0,0.38)'; c.fillRect(0, lim, VW, VH - lim);
-    c.fillStyle = 'rgba(255,220,150,0.25)';
-    for (let x = 0; x < VW; x += 4) c.fillRect(x, lim, 2, 1);
+    c.setLineDash([2, 2]); line(c, 0, lim, VW, lim, 0.5, 'rgba(255,225,160,0.4)'); c.setLineDash([]);
   }
-  // Tunnels: shadow then fill
-  for (const [a, b] of g.edges) drawThickLine(c, { x: g.nodes[a].x + 1, y: g.nodes[a].y + 1 }, { x: g.nodes[b].x + 1, y: g.nodes[b].y + 1 }, 5, 'rgba(0,0,0,0.3)');
-  for (const [a, b] of g.edges) {
-    const na = g.nodes[a], nb = g.nodes[b];
-    drawThickLine(c, na, nb, 5, rgb(LAYER_COL[layerOf((na.y + nb.y) / 2)].tunnel));
-  }
-  // Junctions and rooms
+
+  // Tunnels: shadow, body, then a lighter floor stripe
+  c.lineCap = 'round'; c.lineJoin = 'round';
+  const pass = (w, colFn, off) => {
+    for (const [a, b] of g.edges) {
+      const na = g.nodes[a], nb = g.nodes[b];
+      line(c, na.x + off, na.y + off, nb.x + off, nb.y + off, w, colFn(layerOf((na.y + nb.y) / 2)));
+    }
+  };
+  pass(6.6, () => 'rgba(0,0,0,0.32)', 0.6);
+  pass(5.6, L => rgb(LAYER_COL[L].tunnel), 0);
+  pass(1.6, L => rgb(LAYER_COL[L].floor, 0.55), 0.9);
   g.nodes.forEach((n, i) => {
     if (i === QUEEN_NODE) return;
     const L = LAYER_COL[layerOf(n.y)];
     if (n.kind === 'room') {
-      c.fillStyle = 'rgba(0,0,0,0.3)'; c.fillRect(n.x - 7, n.y - 3, 15, 8);
-      c.fillStyle = rgb(L.tunnel); c.fillRect(n.x - 7, n.y - 4, 14, 8); c.fillRect(n.x - 5, n.y - 5, 10, 10);
-      c.fillStyle = rgb(L.node); c.fillRect(n.x - 6, n.y + 2, 12, 2);
-    } else if (n.kind === 'exit') {
-      c.fillStyle = rgb(L.tunnel); c.fillRect(n.x - 3, n.y - 3, 6, 6);
+      ell(c, n.x + 0.6, n.y + 0.8, 8.2, 5.6, 'rgba(0,0,0,0.3)');
+      ell(c, n.x, n.y, 8, 5.4, rgb(L.tunnel));
+      ell(c, n.x, n.y + 2, 6.4, 2.6, rgb(L.floor, 0.5));
     } else {
-      c.fillStyle = rgb(L.node); c.fillRect(n.x - 3, n.y - 3, 6, 6);
+      circ(c, n.x, n.y, 3, rgb(L.tunnel));
     }
   });
 }
 
-// ── Sprites ───────────────────────────────────────────────────
-function drawAnt(c, a) {
-  const col = a.role === 'worker' ? WORKER_COL : ROLES[a.role].col;
-  const r = col[0], g = col[1], b = col[2];
-  const base = a.role === 'worker' ? `rgb(${r},${g},${b})` : `rgb(${(r * 0.55 + 40) | 0},${(g * 0.45 + 22) | 0},${(b * 0.45 + 10) | 0})`;
-  const dk = `rgb(${r * 0.45 | 0},${g * 0.45 | 0},${b * 0.45 | 0})`;
-  const hi = `rgb(${Math.min(255, r + 60)},${Math.min(255, g + 60)},${Math.min(255, b + 60)})`;
-  const accent = `rgb(${r},${g},${b})`;
-  c.save(); c.translate(Math.round(a.x), Math.round(a.y)); if (a.facing < 0) c.scale(-1, 1);
-  const lp = Math.sin(a.leg) * 0.8 | 0;
-  const big = a.role === 'soldier' || a.role === 'builder';
-  c.fillStyle = dk;
-  for (const [lx, ly] of [[-4, 1 + lp], [-2, 2 - lp], [1, 1 + lp], [-4, -2 - lp], [-2, -3 + lp], [1, -2 - lp]]) c.fillRect(lx, ly, 1, 2);
-  c.fillStyle = base; c.fillRect(-8, -2, 6, 4);
-  c.fillStyle = dk; c.fillRect(-8, 1, 6, 1); c.fillStyle = hi; c.fillRect(-7, -2, 2, 1);
-  if (a.role !== 'worker') { c.fillStyle = accent; c.fillRect(-6, -1, 2, 2); }   // role stripe
-  c.fillStyle = dk; c.fillRect(-2, -1, 2, 2);
-  const tw = big ? 5 : 4;
-  c.fillStyle = base; c.fillRect(0, -(tw >> 1), tw, tw); c.fillStyle = hi; c.fillRect(1, -(tw >> 1), 1, 1);
-  c.fillStyle = base; c.fillRect(4, -2, 3, 3);
-  c.fillStyle = '#000'; c.fillRect(6, -1, 1, 1);
-  if (a.role === 'soldier') { c.fillStyle = dk; c.fillRect(7, -2, 2, 1); c.fillRect(7, 1, 2, 1); }
-  if (a.role === 'builder') { c.fillStyle = '#C8A060'; c.fillRect(1, -4, 3, 2); }
-  if (a.role === 'nurse') { c.fillStyle = '#FFF0D0'; c.fillRect(-3, -4, 2, 2); }
-  if (a.role === 'farmer') { c.fillStyle = '#50D040'; c.fillRect(1, -4, 2, 2); }
-  c.fillStyle = dk;
-  const far = a.role === 'scout' ? 8 : 7;
-  c.fillRect(6, -3, 1, 1); c.fillRect(far, -4, 1, 1); c.fillRect(6, 2, 1, 1); c.fillRect(far, 3, 1, 1);
-  if (a.carry > 0) {
-    if (a.carryType === 'trophy') { c.fillStyle = '#C83040'; c.fillRect(-12, -4, 5, 4); c.fillStyle = '#FFE0E0'; c.fillRect(-11, -4, 2, 1); }
-    else {
-      const t = FOOD_TYPES.find(f => f.id === a.carryType) || FOOD_TYPES[0];
-      c.fillStyle = t.col; c.fillRect(-10, -3, 3, 2); c.fillStyle = t.hl; c.fillRect(-9, -3, 1, 1);
+// ── Sprites (all drawn in world units, facing right) ──────────
+function drawAntBody(c, col, opts) {
+  const { leg = 0, big = false, scale = 1 } = opts || {};
+  const base = rgb(col), dk = rgb(shade(col, 0.5)), hi = rgb(mix(col, [255, 255, 255], 0.45), 0.8);
+  c.save(); c.scale(scale, scale);
+  // Legs: three pairs swinging in a tripod gait
+  c.lineCap = 'round';
+  for (let k = 0; k < 3; k++) {
+    const bx = -0.6 + k * 1.2, sw = Math.sin(leg + k * 2.1) * 0.9;
+    for (const s of [-1, 1]) {
+      c.beginPath(); c.moveTo(bx, 0);
+      c.quadraticCurveTo(bx, s * 2.2, bx - 1.2 + sw * s, s * 3.3);
+      c.lineWidth = 0.42; c.strokeStyle = dk; c.stroke();
     }
   }
+  ell(c, -4.6, 0, 3.1, 2.2, base);                       // abdomen
+  ell(c, -5.2, -0.8, 1.3, 0.6, hi);
+  circ(c, -1.5, 0, 0.75, dk);                             // waist
+  ell(c, 0.4, 0, big ? 2 : 1.7, big ? 1.6 : 1.3, base);   // thorax
+  circ(c, 3.3, 0, big ? 1.8 : 1.5, base);                 // head
+  circ(c, 3.8, -0.5, 0.35, 'rgba(255,255,255,0.7)');
+  // Antennae
+  for (const s of [-1, 1]) {
+    c.beginPath(); c.moveTo(4.2, s * 0.7); c.quadraticCurveTo(5.6, s * 0.6, 6.6, s * 2.4);
+    c.lineWidth = 0.35; c.strokeStyle = dk; c.stroke();
+  }
+  c.restore();
+}
+
+function drawFoodShape(c, id, x, y, k) {
+  k = k || 1;
+  c.save(); c.translate(x, y); c.scale(k, k);
+  const t = id === 'trophy' ? TROPHY : FOOD_TYPES.find(f => f.id === id) || FOOD_TYPES[0];
+  switch (id) {
+    case 'leaf':
+      ell(c, 0, -1.6, 2.8, 1.5, t.col, -0.35);
+      line(c, -2.2, -0.8, 2.2, -2.4, 0.3, t.hl); break;
+    case 'berry':
+      circ(c, -0.8, -1.4, 1.5, t.col); circ(c, 0.9, -1.2, 1.3, '#A01414');
+      circ(c, -1.2, -2, 0.45, 'rgba(255,255,255,0.7)'); line(c, 0, -2.6, 0.3, -3.6, 0.35, '#2A5A18'); break;
+    case 'sugar':
+      rrect(c, -1.6, -3.2, 3.2, 3.2, 0.6, t.col); rrect(c, -1.2, -3, 1.2, 1, 0.3, '#FFFFFF'); break;
+    case 'diamond':
+      c.beginPath(); c.moveTo(0, -4.2); c.lineTo(2, -2); c.lineTo(0, 0.2); c.lineTo(-2, -2); c.closePath();
+      c.fillStyle = t.col; c.fill(); line(c, -0.6, -3.2, -1.2, -2, 0.4, t.hl); break;
+    case 'poison':
+      c.fillStyle = '#E8D8F0'; c.fillRect(-0.6, -1.6, 1.2, 1.8);
+      c.beginPath(); c.ellipse(0, -1.6, 2.6, 2, 0, Math.PI, 0); c.fillStyle = t.col; c.fill();
+      circ(c, -1, -2.4, 0.4, '#F0D0FF'); circ(c, 0.9, -2.8, 0.35, '#F0D0FF'); break;
+    case 'rot':
+      ell(c, 0, -1.4, 2.6, 1.6, t.col); circ(c, -0.8, -2, 0.6, t.hl); circ(c, 1, -1.2, 0.5, '#3A2604');
+      circ(c, 1.8, -4, 0.3, '#222'); circ(c, -1.4, -4.4, 0.3, '#222'); break;
+    case 'trap':
+      ell(c, 0, -1.4, 1.8, 1.8, 'rgba(214,140,20,0.9)'); circ(c, -0.6, -2, 0.5, '#FFE0A0');
+      for (const a of [0, 1.1, 2.1, 3.1]) line(c, Math.cos(a) * 2, -1.4 + Math.sin(a) * 2, Math.cos(a) * 3.2, -1.4 + Math.sin(a) * 3.2, 0.25, 'rgba(230,180,60,0.7)');
+      break;
+    case 'wasp':
+      ell(c, 0, -1.6, 2.4, 2, '#E8C800');
+      for (const dx of [-1, 0.3]) { c.fillStyle = '#222'; c.fillRect(dx, -3.4, 0.6, 3.6); }
+      circ(c, 0, -1, 0.45, '#222'); break;
+    case 'trophy':
+      ell(c, 0, -1.8, 3, 2.2, t.col); ell(c, -0.8, -2.6, 1.2, 0.6, t.hl);
+      line(c, 2.4, -1.4, 4.2, -1.4, 0.8, '#F4ECD8'); circ(c, 4.4, -1.8, 0.55, '#F4ECD8'); circ(c, 4.4, -1, 0.55, '#F4ECD8');
+      break;
+  }
+  c.restore();
+}
+
+function drawAnt(c, a) {
+  const col = a.role === 'worker' ? WORKER_COL : ROLES[a.role].col;
+  const body = a.role === 'worker' ? col : mix(col, [60, 34, 14], 0.45);
+  c.save(); c.translate(a.x, a.y); if (a.facing < 0) c.scale(-1, 1);
+  const big = a.role === 'soldier' || a.role === 'builder';
+  drawAntBody(c, body, { leg: a.leg, big });
+  if (a.role !== 'worker') ell(c, -4.4, 0, 1, 2.05, rgb(col));     // role band
+  if (a.role === 'soldier') { line(c, 4.6, -0.8, 5.8, -0.2, 0.5, rgb(shade(body, 0.5))); line(c, 4.6, 0.8, 5.8, 0.2, 0.5, rgb(shade(body, 0.5))); }
+  if (a.role === 'builder') ell(c, 0.6, -2, 1.3, 0.8, '#B88A50');
+  if (a.role === 'nurse') ell(c, -1, -2.2, 0.9, 0.7, '#FFF4DC');
+  if (a.role === 'farmer') ell(c, 0.6, -2.1, 1.1, 0.6, '#5CD04A', -0.4);
+  if (a.carry > 0) drawFoodShape(c, a.carryType || 'leaf', 6.4, 1.2, 0.75);
   c.restore();
   if (a.role === 'soldier') {
-    const w = 7, f = Math.max(0, a.hp / a.maxHp);
-    c.fillStyle = 'rgba(0,0,0,0.6)'; c.fillRect(Math.round(a.x) - 3, Math.round(a.y) - 6, w, 1);
-    c.fillStyle = f > 0.5 ? '#50E050' : f > 0.25 ? '#E0C030' : '#E04030';
-    c.fillRect(Math.round(a.x) - 3, Math.round(a.y) - 6, Math.max(1, Math.round(w * f)), 1);
+    const f = Math.max(0, a.hp / a.maxHp);
+    rrect(c, a.x - 3.5, a.y - 5.2, 7, 1, 0.5, 'rgba(0,0,0,0.55)');
+    rrect(c, a.x - 3.5, a.y - 5.2, Math.max(0.8, 7 * f), 1, 0.5, f > 0.5 ? '#5CE05C' : f > 0.25 ? '#E8C838' : '#E84838');
   }
-  if (a.frozen > 0) { c.fillStyle = 'rgba(255,190,60,0.45)'; c.fillRect(Math.round(a.x) - 4, Math.round(a.y) - 3, 9, 6); }
+  if (a.frozen > 0) ell(c, a.x, a.y, 5, 3.2, 'rgba(255,196,70,0.45)');
 }
 
 function drawQueen(c, qx, qy, t) {
   c.save(); c.translate(qx, qy);
-  c.fillStyle = '#C08010'; c.fillRect(-12, -3, 10, 6);
-  c.fillStyle = '#F0A820'; c.fillRect(-11, -3, 2, 6); c.fillRect(-7, -3, 2, 6);
-  c.fillStyle = '#A06008'; c.fillRect(-12, 2, 10, 1);
-  c.fillStyle = '#D4A017'; c.fillRect(-2, -3, 5, 5);
-  c.fillStyle = '#E8B820'; c.fillRect(3, -3, 4, 4);
-  c.fillStyle = '#000'; c.fillRect(5, -2, 1, 1);
-  c.fillStyle = '#FFE040'; c.fillRect(2, -5, 6, 2); c.fillRect(2, -6, 1, 1); c.fillRect(4, -7, 1, 1); c.fillRect(7, -6, 1, 1);
-  c.fillStyle = '#FF4444'; c.fillRect(4, -7, 1, 1);
-  c.fillStyle = '#8A6008';
-  for (const [lx, ly] of [[-8, 3], [-4, 3], [0, 3], [-8, -4], [-4, -4], [0, -4]]) c.fillRect(lx, ly, 1, 2);
-  c.fillStyle = `rgba(255,220,0,${(Math.sin(t * 2) * 0.3 + 0.7) * 0.15})`; c.fillRect(-3, -4, 10, 2);
+  drawAntBody(c, [214, 150, 30], { leg: t * 0.4, big: true, scale: 1.5 });
+  // Striped royal abdomen and a crown
+  for (const dx of [-8, -6.2]) ell(c, dx, 0, 0.55, 3, 'rgba(255,214,90,0.75)');
+  c.beginPath(); c.moveTo(3.3, -2.2); c.lineTo(3.8, -4.4); c.lineTo(4.8, -3); c.lineTo(5.6, -4.8); c.lineTo(6.2, -3); c.lineTo(7, -4.4); c.lineTo(7.2, -2.2); c.closePath();
+  c.fillStyle = '#FFE14A'; c.fill();
+  circ(c, 5.6, -4.6, 0.45, '#FF5050');
+  ell(c, 1, 0, 9, 4, `rgba(255,220,80,${(Math.sin(t * 2) * 0.3 + 0.7) * 0.08})`);
   c.restore();
 }
 
 function drawEnemy(c, e) {
-  c.save(); c.translate(Math.round(e.x), Math.round(e.y)); if (e.facing < 0) c.scale(-1, 1);
-  const lp = Math.sin(e.leg) * 0.8 | 0;
+  c.save(); c.translate(e.x, e.y); if (e.facing < 0) c.scale(-1, 1);
   if (e.type === 'beetle') {
-    c.fillStyle = '#1A6A08'; c.fillRect(-5, -3, 10, 5);
-    c.fillStyle = '#2A9A10'; c.fillRect(-4, -3, 8, 1);
-    c.fillStyle = 'rgba(120,220,80,0.5)'; c.fillRect(-3, -3, 3, 2);
-    c.fillStyle = '#FF0'; c.fillRect(3, -2, 2, 2); c.fillStyle = '#000'; c.fillRect(4, -2, 1, 1);
-    c.fillStyle = '#0A3A04';
-    for (const [lx, ly] of [[-3, 2 + lp], [-1, 2 - lp], [1, 2 + lp], [-3, -4], [-1, -4], [1, -4]]) c.fillRect(lx, ly, 1, 2);
+    c.lineCap = 'round';
+    for (let k = 0; k < 3; k++) for (const s of [-1, 1]) line(c, -2 + k * 2, 0, -2.6 + k * 2 + Math.sin(e.leg + k) * 0.8, s * 3.8, 0.5, '#123A0A');
+    ell(c, -0.5, 0, 5.2, 3.4, '#1E7A10');
+    line(c, -5.4, 0, 4.4, 0, 0.35, '#0E4008');
+    ell(c, -1.5, -1.5, 2, 0.9, 'rgba(160,240,110,0.45)');
+    circ(c, 5, 0, 1.8, '#145A0A'); circ(c, 5.6, -0.6, 0.45, '#FFE840');
   } else if (e.type === 'wasp') {
-    c.fillStyle = '#F0D000'; c.fillRect(-5, -2, 8, 3);
-    c.fillStyle = '#000'; c.fillRect(-4, -2, 1, 3); c.fillRect(-2, -2, 1, 3);
-    c.fillStyle = '#F0D000'; c.fillRect(3, -2, 3, 3); c.fillStyle = '#000'; c.fillRect(5, -1, 1, 1);
-    const flap = Math.sin(e.leg * 3) > 0 ? -5 : -4;
-    c.fillStyle = 'rgba(200,230,255,0.75)'; c.fillRect(-3, flap, 7, 2);
-    c.fillStyle = '#A08000'; c.fillRect(-6, -1, 1, 1);
+    const flap = Math.sin(e.leg * 3) * 0.6;
+    ell(c, -0.5, -3 - flap, 3.2, 1.4, 'rgba(210,235,255,0.7)', -0.3);
+    ell(c, -3, 0, 3, 1.8, '#F0C800');
+    for (const dx of [-4.3, -2.7]) ell(c, dx, 0, 0.45, 1.75, '#1A1A1A');
+    ell(c, 0.6, 0, 1.4, 1.2, '#2A2A2A'); circ(c, 2.6, 0, 1.3, '#F0C800'); circ(c, 3.1, -0.4, 0.35, '#000');
+    line(c, -6, 0, -7.2, 0.6, 0.5, '#806000');
   } else if (e.type === 'thief') {
-    c.fillStyle = '#707078'; c.fillRect(-5, -2, 9, 4);
-    c.fillStyle = '#9090A0'; c.fillRect(-4, -2, 7, 1);
-    c.fillStyle = '#303038'; c.fillRect(3, -2, 3, 3); c.fillStyle = '#FFF'; c.fillRect(4, -2, 1, 1);
-    c.fillStyle = '#404048';
-    for (const [lx, ly] of [[-3, 2 + lp], [0, 2 - lp], [2, 2 + lp]]) c.fillRect(lx, ly, 1, 2);
-    if (e.carrying) { c.fillStyle = e.carrying.type.col; c.fillRect(-4, -5, 4, 3); }
+    c.lineCap = 'round';
+    for (let k = 0; k < 3; k++) line(c, -2 + k * 2, 1.5, -2.4 + k * 2 + Math.sin(e.leg + k) * 0.8, 3.2, 0.5, '#3A3A44');
+    ell(c, -1, 0, 4.4, 2.6, '#74747E'); ell(c, -1.6, -1.2, 2.4, 0.8, 'rgba(210,210,225,0.5)');
+    circ(c, 3.8, 0, 1.7, '#3A3A44'); ell(c, 4, -0.4, 1.2, 0.45, '#111'); circ(c, 4.4, -0.4, 0.25, '#FFF');
+    if (e.carrying) drawFoodShape(c, e.carrying.type.id, -2, -2.4, 0.8);
   } else {
-    c.fillStyle = '#8A0808'; c.fillRect(-6, -2, 5, 3);
-    c.fillStyle = '#AA1010'; c.fillRect(-1, -2, 4, 3); c.fillRect(3, -2, 3, 3);
-    c.fillStyle = '#CC2020'; c.fillRect(6, -2, 2, 2);
-    c.fillStyle = '#500';
-    for (const [lx, ly] of [[-4, 1 + lp], [-2, 2 - lp], [1, 1 + lp], [-4, -2 - lp], [-2, -3 + lp], [1, -2 - lp]]) c.fillRect(lx, ly, 1, 2);
+    drawAntBody(c, [176, 30, 24], { leg: e.leg });
   }
-  if (e.hitT > 0) { c.fillStyle = 'rgba(255,255,255,0.5)'; c.fillRect(-5, -3, 10, 6); }
+  if (e.hitT > 0) ell(c, 0, 0, 5.5, 3.5, 'rgba(255,255,255,0.45)');
   c.restore();
   if (e.hp < e.maxHp) {
     const f = Math.max(0, e.hp / e.maxHp);
-    c.fillStyle = 'rgba(0,0,0,0.6)'; c.fillRect(Math.round(e.x) - 4, Math.round(e.y) - 7, 8, 1);
-    c.fillStyle = '#FF3030'; c.fillRect(Math.round(e.x) - 4, Math.round(e.y) - 7, Math.max(1, Math.round(8 * f)), 1);
+    rrect(c, e.x - 4, e.y - 6.4, 8, 1, 0.5, 'rgba(0,0,0,0.55)');
+    rrect(c, e.x - 4, e.y - 6.4, Math.max(0.8, 8 * f), 1, 0.5, '#FF4040');
   }
 }
 
 function drawFood(c, f) {
-  const x = Math.round(f.x), y = Math.round(f.y) + 1, t = f.type;
   const stale = !f.trophy && f.age > FOOD_STALE;
   if (stale) c.globalAlpha = 0.55;
-  c.fillStyle = t.col;
-  switch (t.id) {
-    case 'leaf': c.fillRect(x - 2, y - 2, 5, 3); c.fillRect(x - 1, y - 3, 3, 1); c.fillStyle = t.hl; c.fillRect(x - 1, y - 2, 1, 1); break;
-    case 'berry': c.fillRect(x - 1, y - 2, 3, 3); c.fillStyle = t.hl; c.fillRect(x, y - 2, 1, 1); c.fillStyle = '#183A10'; c.fillRect(x, y - 3, 1, 1); break;
-    case 'sugar': c.fillRect(x - 1, y - 3, 3, 4); c.fillStyle = t.hl; c.fillRect(x, y - 3, 1, 1); break;
-    case 'diamond': c.fillRect(x, y - 4, 2, 2); c.fillRect(x - 1, y - 2, 4, 2); c.fillStyle = t.hl; c.fillRect(x, y - 4, 1, 1); break;
-    case 'poison': c.fillRect(x - 2, y - 3, 5, 2); c.fillRect(x - 1, y - 1, 3, 2); c.fillStyle = t.hl; c.fillRect(x - 1, y - 3, 1, 1); c.fillRect(x + 1, y - 3, 1, 1); break;
-    case 'rot': c.fillRect(x - 2, y - 2, 5, 3); c.fillRect(x - 1, y - 3, 3, 1); c.fillStyle = t.hl; c.fillRect(x, y - 3, 1, 1); break;
-    case 'trap': c.fillRect(x - 1, y - 3, 3, 4); c.fillRect(x - 2, y - 1, 5, 2); c.fillStyle = 'rgba(220,160,0,0.6)'; c.fillRect(x - 3, y - 1, 1, 1); c.fillRect(x + 3, y - 1, 1, 1); break;
-    case 'wasp': c.fillRect(x - 2, y - 2, 5, 3); c.fillStyle = '#000'; c.fillRect(x - 1, y - 2, 1, 3); c.fillRect(x + 1, y - 2, 1, 3); break;
-    case 'trophy':
-      c.fillRect(x - 3, y - 3, 6, 4); c.fillStyle = t.hl; c.fillRect(x - 2, y - 3, 2, 1);
-      c.fillStyle = '#F0E8D0'; c.fillRect(x + 3, y - 2, 2, 1); c.fillRect(x - 5, y - 2, 2, 1);
-      c.fillStyle = 'rgba(255,220,80,0.8)'; c.fillRect(x, y - 6 - ((Date.now() / 300 | 0) % 2), 1, 1);
-      break;
-  }
+  drawFoodShape(c, f.trophy ? 'trophy' : f.type.id, f.x, f.y + 1, 1);
   if (stale) c.globalAlpha = 1;
-  if (f.flagged) {   // skull marker from scouts
-    c.fillStyle = '#FFF'; c.fillRect(x - 1, y - 8, 3, 2); c.fillRect(x - 1, y - 6, 1, 1); c.fillRect(x + 1, y - 6, 1, 1);
-    c.fillStyle = '#000'; c.fillRect(x - 1, y - 7, 1, 1); c.fillRect(x + 1, y - 7, 1, 1);
+  if (f.trophy) circ(c, f.x, f.y - 5 - Math.sin(Date.now() / 250) * 0.6, 0.6, 'rgba(255,224,90,0.9)');
+  if (f.flagged) {   // skull warning placed by scouts
+    circ(c, f.x, f.y - 6.5, 1.7, '#FFFFFF'); rrect(c, f.x - 1, f.y - 5.4, 2, 1.2, 0.3, '#FFFFFF');
+    circ(c, f.x - 0.6, f.y - 6.6, 0.45, '#111'); circ(c, f.x + 0.6, f.y - 6.6, 0.45, '#111');
   }
 }
 
 function drawChamber(c, n, type, ts, i) {
   const ch = CHAMBERS[type];
-  const pulse = Math.sin(ts / 600 + i) * 0.2 + 0.55;
-  c.fillStyle = rgb(ch.col, 0.35); c.fillRect(n.x - 7, n.y - 4, 14, 8); c.fillRect(n.x - 5, n.y - 5, 10, 10);
-  c.fillStyle = rgb(ch.col, pulse);
-  c.fillRect(n.x - 8, n.y - 5, 1, 10); c.fillRect(n.x + 7, n.y - 5, 1, 10); c.fillRect(n.x - 6, n.y - 6, 12, 1); c.fillRect(n.x - 6, n.y + 5, 12, 1);
-  switch (type) {
-    case 'nursery': c.fillStyle = '#FFF0D0'; for (let k = 0; k < 4; k++) c.fillRect(n.x - 5 + k * 3, n.y + 1, 2, 3); break;
-    case 'barracks': c.fillStyle = '#C0C0C8'; c.fillRect(n.x - 2, n.y - 3, 5, 4); c.fillRect(n.x - 1, n.y + 1, 3, 1); c.fillStyle = '#D03020'; c.fillRect(n.x, n.y - 2, 1, 2); break;
-    case 'fungus': {
-      const tended = ants.some(a => a.role === 'farmer' && a.atPost && a.postNode === i);
-      c.fillStyle = tended ? '#E0D0B0' : '#8A7A60';
-      for (let k = 0; k < 3; k++) { c.fillRect(n.x - 5 + k * 4, n.y, 1, 3); c.fillRect(n.x - 6 + k * 4, n.y - 1, 3, 1); }
-      if (tended && Math.random() < 0.05) particles.push({ x: n.x + (Math.random() * 10 - 5), y: n.y - 2, vx: 0, vy: -4, t: 0.6, col: '120,230,90' });
-      break;
-    }
-    case 'granary': c.fillStyle = '#F0C860'; for (let k = 0; k < 7; k++) c.fillRect(n.x - 5 + (k * 5) % 11, n.y + 1 - (k % 3), 1, 1); break;
-    case 'royal': c.fillStyle = `rgba(230,180,255,${pulse})`; c.fillRect(n.x - 2, n.y - 2, 4, 4); c.fillStyle = '#FFF'; c.fillRect(n.x - 1, n.y - 1, 1, 1); break;
+  const pulse = Math.sin(ts / 600 + i) * 0.15 + 0.6;
+  ell(c, n.x, n.y, 8, 5.4, rgb(ch.col, 0.3));
+  c.beginPath(); c.ellipse(n.x, n.y, 8.3, 5.7, 0, 0, Math.PI * 2);
+  c.lineWidth = 0.6; c.strokeStyle = rgb(ch.col, pulse); c.stroke();
+  c.font = `5.5px ${'system-ui,"Segoe UI Emoji","Apple Color Emoji",sans-serif'}`;
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.fillText(ch.icon, n.x, n.y + 0.3);
+  c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+  if (type === 'fungus' && Math.random() < 0.05 && ants.some(a => a.role === 'farmer' && a.atPost && a.postNode === i)) {
+    particles.push({ x: n.x + (Math.random() * 10 - 5), y: n.y - 2, vx: 0, vy: -4, t: 0.6, col: '120,230,90' });
   }
 }
 
@@ -251,136 +288,137 @@ function drawChamber(c, n, type, ts, i) {
 let grassSeeds = null;
 
 function renderWorld(ts) {
-  const c = vctx, L = dayLight();
-  c.clearRect(0, 0, VW, VH);
+  const c = dctx, L = dayLight();
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.clearRect(0, 0, canvas.width, canvas.height);
+  if (fullscreen || !IS_ELECTRON) { c.fillStyle = '#0B0812'; c.fillRect(0, 0, canvas.width, canvas.height); }
+  const px = SCALE * DPR;
+  c.setTransform(px, 0, 0, px, gameOX * DPR, gameOY * DPR);
+  c.save();
+  c.beginPath(); c.roundRect(0, 0, VW, VH, IS_ELECTRON && !fullscreen ? 4 : 2); c.clip();
 
-  // Sky: per-row gradient blended between day and night, with a dusk glow.
+  // Sky
   const top = mix(SKY.nightTop, SKY.dayTop, L), bot = mix(SKY.nightBot, SKY.dayBot, L);
   const glow = 1 - Math.abs(2 * L - 1);
-  for (let y = 0; y < SURFACE_Y; y++) {
-    const t = y / SURFACE_Y;
-    let col = mix(top, bot, t);
-    if (glow > 0) col = mix(col, SKY.glow, glow * t * t * 0.75);
-    c.fillStyle = rgb(col); c.fillRect(0, y, VW, 1);
-  }
-  // Stars fade in at night
+  const sky = c.createLinearGradient(0, 0, 0, SURFACE_Y);
+  sky.addColorStop(0, rgb(top)); sky.addColorStop(0.6, rgb(mix(top, bot, 0.6)));
+  sky.addColorStop(1, rgb(glow > 0 ? mix(bot, SKY.glow, glow * 0.7) : bot));
+  c.fillStyle = sky; c.fillRect(0, 0, VW, SURFACE_Y);
   if (L < 1) {
     for (let i = 0; i < 40; i++) {
       const tw = 0.6 + 0.4 * Math.sin(ts / 700 + i * 3);
-      c.fillStyle = `rgba(255,255,240,${(1 - L) * tw * 0.9})`;
-      c.fillRect((hash(i) * VW) | 0, (hash(i + 50) * (SURFACE_Y - 8)) | 0, 1, 1);
+      circ(c, hash(i) * VW, hash(i + 50) * (SURFACE_Y - 8), 0.25 + hash(i + 3) * 0.3, `rgba(255,255,240,${(1 - L) * tw * 0.9})`);
     }
   }
-  // Sun by day, moon by night, both arcing across the sky
   const P = DAY_PHASES;
+  const glowDisc = (x, y, r, col, a) => {
+    const gg = c.createRadialGradient(x, y, r * 0.5, x, y, r * 3);
+    gg.addColorStop(0, `rgba(${col},${0.35 * a})`); gg.addColorStop(1, `rgba(${col},0)`);
+    c.fillStyle = gg; c.fillRect(x - r * 3, y - r * 3, r * 6, r * 6);
+  };
   if (S.clock < P.duskEnd) {
-    const p = S.clock / P.duskEnd, sx = 6 + p * (VW - 12), sy = 30 - Math.sin(Math.PI * p) * 24;
-    c.fillStyle = 'rgba(255,230,120,0.25)'; c.fillRect(sx - 5, sy - 5, 11, 11);
-    c.fillStyle = '#FFE070'; c.fillRect(sx - 3, sy - 2, 7, 5); c.fillRect(sx - 2, sy - 3, 5, 7);
-    c.fillStyle = '#FFF6C0'; c.fillRect(sx - 1, sy - 2, 2, 2);
+    const p = S.clock / P.duskEnd, sx = 8 + p * (VW - 16), sy = 30 - Math.sin(Math.PI * p) * 23;
+    glowDisc(sx, sy, 3.2, '255,220,120', 1);
+    circ(c, sx, sy, 3.2, '#FFE27A'); circ(c, sx - 0.8, sy - 0.8, 1.4, 'rgba(255,250,215,0.8)');
   }
   if (S.clock > P.dayEnd) {
-    const p = (S.clock - P.dayEnd) / (DAY_LEN - P.dayEnd), mx = 6 + p * (VW - 12), my = 30 - Math.sin(Math.PI * p) * 24;
+    const p = (S.clock - P.dayEnd) / (DAY_LEN - P.dayEnd), mx = 8 + p * (VW - 16), my = 30 - Math.sin(Math.PI * p) * 23;
     const a = Math.min(1, (1 - L) * 1.2);
-    c.fillStyle = `rgba(255,255,220,${a * 0.18})`; c.fillRect(mx - 5, my - 5, 11, 11);
-    c.fillStyle = `rgba(245,240,210,${a})`; c.fillRect(mx - 2, my - 3, 5, 7); c.fillRect(mx - 3, my - 2, 7, 5);
-    c.fillStyle = `rgba(200,195,170,${a})`; c.fillRect(mx, my - 1, 1, 1); c.fillRect(mx + 1, my + 1, 1, 1);
+    glowDisc(mx, my, 2.8, '230,235,255', a);
+    circ(c, mx, my, 2.8, `rgba(244,240,214,${a})`);
+    circ(c, mx - 0.9, my - 0.6, 0.7, `rgba(206,200,176,${a})`); circ(c, mx + 1, my + 0.8, 0.5, `rgba(206,200,176,${a})`);
   }
-  // Drifting clouds by day
   if (L > 0) {
     for (let i = 0; i < 3; i++) {
-      const cx = ((ts / 1000 * (1.5 + i * 0.6) + hash(i + 9) * 200) % (VW + 40)) - 20, cy = 6 + i * 7;
-      c.fillStyle = `rgba(255,255,255,${0.55 * L})`;
-      c.fillRect(cx, cy, 14, 3); c.fillRect(cx + 3, cy - 2, 8, 2);
+      const cx = ((ts / 1000 * (1.5 + i * 0.6) + hash(i + 9) * 200) % (VW + 40)) - 20, cy = 7 + i * 7;
+      const a = 0.6 * L;
+      ell(c, cx, cy, 6, 1.8, `rgba(255,255,255,${a})`); ell(c, cx + 2, cy - 1.4, 3.6, 1.8, `rgba(255,255,255,${a})`); ell(c, cx - 2.6, cy - 0.6, 2.6, 1.4, `rgba(255,255,255,${a})`);
     }
   }
-  // Rain streaks
   if (S.t.rain > 0) {
-    c.fillStyle = 'rgba(160,190,255,0.5)';
     for (let i = 0; i < 30; i++) {
       const rx = (hash(i) * VW + ts / 20) % VW, ry = (hash(i + 7) * SURFACE_Y + ts / 8) % SURFACE_Y;
-      c.fillRect(rx | 0, ry | 0, 1, 2);
+      line(c, rx, ry, rx - 0.5, ry + 2.2, 0.3, 'rgba(180,205,255,0.6)');
     }
   }
 
-  // Underground + tunnels (cached)
+  // Underground (cached at device resolution)
   renderStatic();
-  c.drawImage(staticLayer, 0, 0);
+  c.drawImage(staticLayer, 0, 0, staticLayer.width / px, staticLayer.height / px);
   const g = S.graph;
 
-  // Collapsed tunnels
   for (const k of Object.keys(g.blocked)) {
     const [a, b] = k.split('-').map(Number), na = g.nodes[a], nb = g.nodes[b];
     const mx = (na.x + nb.x) / 2, my = (na.y + nb.y) / 2;
-    c.fillStyle = '#5A4030'; c.fillRect(mx - 3, my - 3, 7, 6);
-    c.fillStyle = '#8A7060'; c.fillRect(mx - 2, my - 3, 2, 2); c.fillRect(mx + 1, my, 2, 2);
+    circ(c, mx - 1.2, my + 0.6, 2.2, '#5E4632'); circ(c, mx + 1.4, my - 0.2, 2, '#76604A'); circ(c, mx, my - 1.4, 1.5, '#8E7860');
   }
-  // Dig in progress: tunnel grows from parent toward the target
   if (S.dig.job) {
     const j = S.dig.job, p = g.nodes[j.parent];
     const end = { x: p.x + (j.x - p.x) * j.prog, y: p.y + (j.y - p.y) * j.prog };
-    drawThickLine(c, p, end, 5, rgb(LAYER_COL[layerOf(j.y)].tunnel));
-    c.fillStyle = 'rgba(255,230,160,0.35)'; c.fillRect(j.x - 1, j.y - 1, 3, 3);
+    c.lineCap = 'round';
+    line(c, p.x, p.y, end.x, end.y, 5.6, rgb(LAYER_COL[layerOf(j.y)].tunnel));
+    c.setLineDash([1, 1.2]); line(c, end.x, end.y, j.x, j.y, 0.5, 'rgba(255,230,170,0.5)'); c.setLineDash([]);
   }
-  // Chambers
   for (const k of Object.keys(S.chambers)) drawChamber(c, g.nodes[+k], S.chambers[k], ts, +k);
 
   // Queen chamber
   const q = g.nodes[QUEEN_NODE], qw = QUEEN_ROOM.w, qh = QUEEN_ROOM.h;
-  c.fillStyle = 'rgba(18,9,3,0.95)'; c.fillRect(q.x - qw / 2 - 2, q.y - qh / 2 - 2, qw + 4, qh + 4);
-  c.fillStyle = 'rgba(46,26,10,1)'; c.fillRect(q.x - qw / 2, q.y - qh / 2, qw, qh);
-  c.fillStyle = 'rgba(66,40,16,1)'; c.fillRect(q.x - qw / 2, q.y + qh / 2 - 3, qw, 3);
-  c.fillStyle = 'rgba(248,204,24,0.25)'; c.fillRect(q.x - qw / 2, q.y - qh / 2, qw, 1);
-  // Eggs being incubated
+  rrect(c, q.x - qw / 2 - 1.5, q.y - qh / 2 - 1.5, qw + 3, qh + 3, 8, 'rgba(20,10,4,0.9)');
+  const qg = c.createLinearGradient(0, q.y - qh / 2, 0, q.y + qh / 2);
+  qg.addColorStop(0, '#3A2210'); qg.addColorStop(1, '#5A3818');
+  rrect(c, q.x - qw / 2, q.y - qh / 2, qw, qh, 7, qg);
   const eggs = S.queen.eggs;
   for (let i = 0; i < eggs.length && i < 12; i++) {
-    const ex = q.x - 20 + (i % 6) * 3, ey = q.y + 3 + Math.floor(i / 6) * 2;
-    c.fillStyle = eggs[i] < 2 ? '#FFFFFF' : 'rgba(255,240,200,0.85)'; c.fillRect(ex, ey, 2, 2);
+    ell(c, q.x - 19 + (i % 6) * 3, q.y + 4 + Math.floor(i / 6) * 2.4, 1, 1.3, eggs[i] < 2 ? '#FFFFFF' : 'rgba(255,240,205,0.9)');
   }
-  drawQueen(c, q.x + 4, q.y - 1, ts / 800);
+  drawQueen(c, q.x + 6, q.y - 0.5, ts / 800);
 
-  // Surface ground strip, exits, grass
-  const gc = GRASS.day.map((d, i) => mix(GRASS.night[i], d, L));
-  c.fillStyle = rgb(mix([50, 30, 10], [96, 62, 26], L)); c.fillRect(0, SURFACE_Y, VW, 3);
+  // Surface strip, exits and grass
+  const gg = c.createLinearGradient(0, SURFACE_Y - 1, 0, SURFACE_Y + 4);
+  gg.addColorStop(0, rgb(mix([46, 30, 12], [110, 74, 34], L))); gg.addColorStop(1, rgb(LAYER_COL.soil.bg));
+  c.fillStyle = gg; c.fillRect(0, SURFACE_Y - 1, VW, 5);
   for (const e of GR.exits) {
     const n = g.nodes[e];
-    c.fillStyle = rgb(mix([60, 38, 14], [120, 80, 36], L)); c.fillRect(n.x - 5, SURFACE_Y - 2, 11, 2);
-    c.fillStyle = '#120804'; c.fillRect(n.x - 2, SURFACE_Y - 1, 5, 4);
+    ell(c, n.x, SURFACE_Y - 0.6, 5.5, 1.8, rgb(mix([66, 42, 16], [132, 92, 44], L)));
+    ell(c, n.x, SURFACE_Y + 0.2, 2.8, 1.5, '#140A04');
   }
-  if (!grassSeeds) { grassSeeds = []; for (let x = 1; x < VW; x += 2) grassSeeds.push({ x, h: 1 + Math.floor(hash(x) * 3), s: hash(x + 99) }); }
+  if (!grassSeeds) { grassSeeds = []; for (let x = 0.5; x < VW; x += 1.3) grassSeeds.push({ x, h: 2 + hash(x * 3) * 3, s: hash(x + 99) }); }
+  const gc = [mix(GRASS.night[0], GRASS.day[0], L), mix(GRASS.night[1], GRASS.day[1], L)];
+  c.lineCap = 'round';
   for (const s of grassSeeds) {
-    if (GR.exits.some(e => Math.abs(g.nodes[e].x - s.x) < 4)) continue;
-    const wave = Math.round(Math.sin(ts / 1100 + s.x * 0.22) * 0.6);
-    c.fillStyle = rgb(s.s > 0.5 ? gc[1] : gc[0]); c.fillRect(s.x + wave, SURFACE_Y - s.h - 1, 1, s.h);
-    c.fillStyle = rgb(gc[2], 0.8); c.fillRect(s.x + wave, SURFACE_Y - s.h - 1, 1, 1);
+    if (GR.exits.some(e => Math.abs(g.nodes[e].x - s.x) < 5)) continue;
+    const wave = Math.sin(ts / 1100 + s.x * 0.22) * 0.8;
+    c.beginPath(); c.moveTo(s.x, SURFACE_Y);
+    c.quadraticCurveTo(s.x + wave * 0.3, SURFACE_Y - s.h * 0.6, s.x + wave, SURFACE_Y - s.h);
+    c.lineWidth = 0.55; c.strokeStyle = rgb(s.s > 0.5 ? gc[1] : gc[0]); c.stroke();
   }
-  c.fillStyle = rgb(gc[0]); c.fillRect(0, SURFACE_Y - 1, VW, 1);
 
-  // Aphid herd
   if (S.t.aphid > 0) {
     for (let i = 0; i < 4; i++) {
       const ax = 20 + i * 28 + Math.sin(ts / 900 + i) * 3;
-      c.fillStyle = '#90E060'; c.fillRect(ax, WALK_Y - 4, 3, 2); c.fillStyle = '#C0FF90'; c.fillRect(ax, WALK_Y - 4, 1, 1);
+      ell(c, ax, WALK_Y - 2.5, 1.8, 1.2, '#9AE66A'); circ(c, ax + 1.4, WALK_Y - 2.8, 0.7, '#C8FF9C');
     }
   }
 
-  // Boot stomp telegraph (shadow grows as it falls) and impact
+  // Boot stomp warning and impact
   if (pendingEvent && pendingEvent.def.aimed) {
-    const k = 1 - pendingEvent.t / 5, w = 10 + k * 16;
-    c.fillStyle = `rgba(0,0,0,${0.15 + k * 0.35})`; c.fillRect(pendingEvent.x - w / 2, WALK_Y - 1, w, 3);
-    c.fillStyle = `rgba(255,60,40,${0.4 + 0.4 * Math.sin(ts / 90)})`; c.fillRect(pendingEvent.x - 12, WALK_Y + 2, 24, 1);
+    const k = 1 - pendingEvent.t / 5, w = 6 + k * 8;
+    ell(c, pendingEvent.x, WALK_Y + 0.5, w, 1.8, `rgba(0,0,0,${0.15 + k * 0.35})`);
+    c.setLineDash([1.5, 1]);
+    c.beginPath(); c.ellipse(pendingEvent.x, WALK_Y + 0.5, 12, 2.4, 0, 0, Math.PI * 2);
+    c.lineWidth = 0.5; c.strokeStyle = `rgba(255,70,50,${0.5 + 0.4 * Math.sin(ts / 90)})`; c.stroke(); c.setLineDash([]);
   }
   if (stompFx) {
-    c.fillStyle = '#3A2A1A'; c.fillRect(stompFx.x - 12, WALK_Y - 14, 24, 13);
-    c.fillStyle = '#5A4028'; c.fillRect(stompFx.x - 12, WALK_Y - 14, 24, 2);
+    rrect(c, stompFx.x - 12, WALK_Y - 16, 22, 15, 3, '#3E2E1E');
+    rrect(c, stompFx.x - 12, WALK_Y - 4, 25, 4, 2, '#2A1E12');
   }
 
   for (const f of foods) drawFood(c, f);
   for (const e of enemies) drawEnemy(c, e);
   for (const a of ants) drawAnt(c, a);
-  for (const p of particles) { c.fillStyle = `rgba(${p.col},${Math.min(1, p.t * 2)})`; c.fillRect(p.x | 0, p.y | 0, 1, 1); }
+  for (const p of particles) circ(c, p.x, p.y, 0.5, `rgba(${p.col},${Math.min(1, p.t * 2)})`);
 
-  // Night tint over the surface strip
-  if (L < 1) { c.fillStyle = `rgba(10,16,48,${(1 - L) * 0.28})`; c.fillRect(0, SURFACE_Y - 8, VW, 12); }
+  if (L < 1) { c.fillStyle = `rgba(10,16,48,${(1 - L) * 0.25})`; c.fillRect(0, SURFACE_Y - 9, VW, 13); }
   if (S.t.poison > 0) { c.fillStyle = 'rgba(120,30,160,0.10)'; c.fillRect(0, 0, VW, VH); }
+  c.restore();
 }
