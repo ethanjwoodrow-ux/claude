@@ -100,6 +100,22 @@ function shopAction(act, id) {
   refreshShop(true);
 }
 
+// Testing helpers in the shop's Dev tools section.
+const DEV_GRANTS = {
+  clay:     ['+200 clay', () => { S.clay += 200; }],
+  crystal:  ['+200 crystal', () => { S.crystal += 200; }],
+  food:     ['+10k food', () => { S.food += 10000; }],
+  rj:       ['+10 Royal Jelly', () => { S.rj += 10; }],
+  research: ['All research unlocked', () => { for (const r of RESEARCH) S.research[r.id] = true; S.dig.blocked = false; }],
+};
+function devGrant(id) {
+  const g = DEV_GRANTS[id];
+  if (!g) return;
+  g[1](); saveState();
+  showToast('🧪 ' + g[0]);
+  refreshShop(true);
+}
+
 function initInput() {
   canvas.addEventListener('click', e => { hudClick(e.clientX, e.clientY); });
   document.getElementById('shop-btn').addEventListener('click', () => {
@@ -120,6 +136,10 @@ function initInput() {
   document.getElementById('doctrine-choices').addEventListener('click', e => {
     const b = e.target.closest('[data-doc]');
     if (b) applyMigration(b.dataset.doc);
+  });
+  document.getElementById('dev-tools').addEventListener('click', e => {
+    const b = e.target.closest('[data-dev]');
+    if (b) devGrant(b.dataset.dev);
   });
   document.getElementById('evt-box').addEventListener('click', () => { document.getElementById('evt-overlay').className = ''; });
 }
