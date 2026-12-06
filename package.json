@@ -1,6 +1,6 @@
 {
   "name": "ant-colony-widget",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Idle ant colony desktop widget",
   "main": "main.js",
   "scripts": {
@@ -19,7 +19,8 @@
     },
     "files": [
       "main.js",
-      "index.html"
+      "index.html",
+      "src/**/*"
     ]
   },
   "devDependencies": {
