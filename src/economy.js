@@ -81,7 +81,8 @@ function foodRate() {
 function depthLimit() {
   return S.research.crystalEx ? DEPTH_LIMIT.crystal : S.research.deepMine ? DEPTH_LIMIT.clay : DEPTH_LIMIT.soil;
 }
-function digCost() { return Math.round(40 * Math.pow(1.12, S.dig.done + S.dig.queue)); }
+// Free digs started by builders don't raise the price of paid ones.
+function digCost() { return Math.round(40 * Math.pow(1.12, S.dig.done - S.dig.auto + S.dig.queue)); }
 function digRateFor(role) {
   const job = S.dig.job;
   const layerF = job ? { soil: 1, clay: 0.7, crystal: 0.5 }[layerOf(job.y)] : 1;

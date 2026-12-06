@@ -458,11 +458,22 @@ function ensureDigJob() {
   S.dig.job = job;
 }
 
+// Idle builders now and then start a free tunnel of their own.
+function stepAutoDig(dt) {
+  const b = S.roles.builder;
+  if (!b || S.dig.job || S.dig.queue > 0) return;
+  if ((S.t.autoDig -= dt) > 0) return;
+  S.t.autoDig = Math.max(15, 50 / b) * (0.75 + Math.random() * 0.5);
+  const job = graphPlanDig(S.graph, depthLimit(), S.dig.done % 4 === 3);
+  if (job) { job.auto = true; S.dig.job = job; }
+}
+
 function completeDig() {
   const job = S.dig.job;
   S.dig.job = null;
   const idx = graphAddDug(S.graph, job);
   S.dig.done++; stats.digs++;
+  if (job.auto) S.dig.auto++;
   for (const a of ants) if (a.task === 'digFace') { a.task = null; a.node = idx; a.next = -1; }
   const layer = layerOf(job.y);
   const mult = (job.room ? 2 : 1) * (1 + S.doctrines.deep);

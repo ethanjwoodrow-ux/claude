@@ -17,11 +17,11 @@ function defState() {
     mode: 'forage',
     chambers: {},                     // node index → chamber type
     graph: graphBase(),
-    dig: { queue: 0, job: null, done: 0 },
+    dig: { queue: 0, job: null, done: 0, auto: 0 },   // auto: free digs started by builders
     queen: { layT: 0, eggs: [] },     // eggs: remaining hatch seconds each
     clock: 20,                        // seconds into the day/night cycle
     t: { mult: 0, rain: 0, drought: 0, aphid: 0, frenzy: 0, poison: 0,
-         event: 70, enemy: 45, royal: 0, food: 0 },
+         event: 70, enemy: 45, royal: 0, food: 0, autoDig: 40 },
     rateEst: 0,                       // food/s estimate, used for offline progress
     lastSave: Date.now(),
   };

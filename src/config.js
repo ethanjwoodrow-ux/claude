@@ -27,7 +27,7 @@ const ROLES = {
   nurse:   { name: 'NURSE',   icon: '🍼', cost: 100, baseCap: 2, col: [230, 150, 210],
              desc: 'Tends the brood: +20% egg laying, +50% inside a Nursery. Heals soldiers.' },
   builder: { name: 'BUILDER', icon: '⛏️', cost: 70,  baseCap: 3, col: [200, 150, 60],
-             desc: 'Digs queued tunnels twice as fast as workers. Clears collapses.' },
+             desc: 'Digs twice as fast as workers, clears collapses, and digs free tunnels now and then.' },
   farmer:  { name: 'FARMER',  icon: '🌿', cost: 90,  baseCap: 0, col: [60, 190, 70],
              desc: 'Tends a Fungus Garden (+1.2 food/s each). Needs a garden: +2 cap per garden.' },
 };

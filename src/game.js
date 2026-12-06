@@ -201,6 +201,7 @@ function step(dt) {
   if (reopened) graphRebuild(S.graph);
 
   ensureDigJob();
+  stepAutoDig(dt);
   assignPosts();
   stepQueen(dt);
   stepFood(dt);
