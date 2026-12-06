@@ -23,7 +23,8 @@ function spawnFood(goodOnly) {
     x = 6 + Math.random() * (VW - 12);
     if (!foods.some(f => Math.abs(f.x - x) < 5)) break;
   }
-  foods.push({ x, y: WALK_Y, type: pickFoodType(goodOnly), age: 0, claim: 0, flagged: false });
+  const type = pickFoodType(goodOnly);
+  foods.push({ x, y: WALK_Y, type, age: 0, claim: 0, flagged: false, portions: type.pile || 1, reserved: 0 });
 }
 function regularFoodCount() { let n = 0; for (const f of foods) if (!f.trophy) n++; return n; }
 
@@ -58,7 +59,7 @@ const EVENTS = [
     fn() { S.t.aphid = 60; } },
 
   { id: 'raid', icon: '⚔️', name: 'ANT RAID', desc: 'Enemy ants attack! Soldiers fight back.', w: 2, threat: true,
-    fn() { const side = Math.random() < 0.5 ? -1 : 1; for (let i = 0; i < 3 + S.prestige; i++) { const e = spawnEnemy('ant', side); e.x -= e.dir * i * 9; } } },
+    fn() { const side = Math.random() < 0.5 ? -1 : 1; for (let i = 0; i < 3 + S.prestige + Math.floor(S.ants / 8); i++) { const e = spawnEnemy('ant', side); e.x -= e.dir * i * 9; } } },
   { id: 'beetle', icon: '🪲', name: 'BEETLE', desc: 'A tough beetle wanders in.', w: 1.5, threat: true,
     fn() { spawnEnemy('beetle'); } },
   { id: 'stomp', icon: '👢', name: 'BOOT STOMP', desc: 'A boot crushes ants on the surface!', w: 1.5, threat: true, aimed: true,
@@ -71,7 +72,7 @@ const EVENTS = [
   { id: 'drought', icon: '☀️', name: 'DROUGHT', desc: 'Food spawns −60% for 60s.', w: 1,
     fn() { S.t.drought = 60; } },
   { id: 'thief', icon: '🦝', name: 'THIEVES', desc: 'Thieves steal food. Soldiers can catch them.', w: 1.2,
-    fn() { spawnEnemy('thief', -1); spawnEnemy('thief', 1); } },
+    fn() { for (let i = 0; i < 2 + Math.floor(S.ants / 20); i++) spawnEnemy('thief', i % 2 ? 1 : -1); } },
   { id: 'rot', icon: '🦠', name: 'MOULD', desc: 'Mould spoils 10% of stored food. Granaries protect it.', w: 1,
     fn() { const l = loseFood(0.10); return `−${fmt(l)} food spoiled`; } },
 ];
@@ -96,6 +97,45 @@ function fireEvent(ev) {
   const note = ev.def.fn(ev);
   showEventCard(ev.def, note);
 }
+
+// ── Expeditions ───────────────────────────────────────────────
+// Every 45s, if several workers have been resting a while, a group heads
+// off-screen and comes back 30-60s later carrying food. Night returns are risky.
+let expedition = null, expeditionT = 45;
+
+function stepExpedition(dt) {
+  if (expedition) {
+    const ex = expedition;
+    const members = ants.filter(a => a.exped === ex);
+    if (!members.length) { expedition = null; return; }
+    if (members.every(a => a.expPhase === 'away')) ex.t -= dt;
+    if (ex.t > 0) return;
+    let lost = 0;
+    const night = isNight();
+    for (const a of members) {
+      if (night && Math.random() < 0.1) { killAnt(a); lost++; continue; }
+      a.task = null; a.exped = null; a.expPhase = null; a.surf = true;
+      a.x = ex.side < 0 ? -6 : VW + 6; a.y = WALK_Y;
+      a.carry = 6 * carryMult(); a.carryType = 'berry';
+    }
+    const back = members.length - lost;
+    showToast(`🧭 Expedition back: ${back} ant${back === 1 ? '' : 's'}${lost ? `, ${lost} lost in the dark` : ''}`);
+    expedition = null; expeditionT = 45;
+    return;
+  }
+  if ((expeditionT -= dt) > 0) return;
+  expeditionT = 45;
+  if (S.mode === 'defend' || threatActive()) return;
+  const idle = ants.filter(a => a.role === 'worker' && a.resting && a.restT > 5);
+  if (idle.length < 4) return;
+  const n = Math.min(10, Math.floor(idle.length * 0.4));
+  if (n < 2) return;
+  const side = Math.random() < 0.5 ? -1 : 1;
+  expedition = { side, t: 30 + Math.random() * 30, n };
+  for (const a of idle.slice(0, n)) { a.leaveChore(); a.release(); a.task = 'expedition'; a.exped = expedition; a.expPhase = 'out'; }
+  showToast(`🧭 ${n} idle ants set off on an expedition`);
+}
+function expeditionAway() { return expedition ? ants.filter(a => a.exped === expedition).length : 0; }
 
 // ── Prestige ──────────────────────────────────────────────────
 function canMigrate() { return S.runFood >= prestigeThreshold(); }
@@ -134,7 +174,7 @@ function applyMigration(docId) {
   let room = antCap() - 2;
   for (const r of ROLE_ORDER) { S.roles[r] = Math.max(0, Math.min(S.roles[r], roleCap(r), room)); room -= S.roles[r]; }
   S.ants = Math.min(antCap(), BASE_ANTS + specialistCount());
-  ants = []; enemies = []; foods = []; particles = []; pendingEvent = null;
+  ants = []; enemies = []; foods = []; particles = []; pendingEvent = null; expedition = null;
   syncAnts();
   document.getElementById('doctrine-overlay').classList.remove('show');
   saveState();
@@ -166,7 +206,11 @@ function step(dt) {
   stepFood(dt);
 
   // Passive income
-  for (const a of ants) if (a.role === 'farmer' && a.atPost) addFood(1.2 * dt);
+  for (const a of ants) {
+    if (a.role === 'farmer' && a.atPost) addFood(1.2 * dt);
+    else if (a.gardening) addFood(0.6 * dt);
+    else if (a.resting) addFood(HONEYPOT_RATE * dt);
+  }
   if (S.t.aphid > 0) addFood(1.5 * dt);
   const cells = chamberCount('royal');
   if (cells) { S.t.royal += dt * cells; if (S.t.royal >= 90) { S.t.royal -= 90; S.rj++; showToast('💜 Royal Cell: +1 Royal Jelly'); } }
@@ -180,14 +224,16 @@ function step(dt) {
     triggerEvent();
   }
   // Ambient enemies, more at night
-  S.t.enemy -= dt * (1 + 0.6 * (1 - dayLight()));
+  // Ambient enemies: more at night, and more (and tougher) as the colony grows.
+  S.t.enemy -= dt * (1 + 0.6 * (1 - dayLight())) * (1 + S.ants / 30);
   if (S.t.enemy <= 0) {
     S.t.enemy = 35 + Math.random() * 35;
-    if (enemies.length < 3 && S.runFood > 100) {
-      const r = Math.random();
-      spawnEnemy(r < 0.25 ? 'beetle' : r < 0.45 ? 'wasp' : 'ant');
+    if (enemies.length < 3 + Math.floor(S.ants / 15) && S.runFood > 100) {
+      const r = Math.random(), beetle = Math.min(0.45, 0.25 + S.ants * 0.005);
+      spawnEnemy(r < beetle ? 'beetle' : r < beetle + 0.2 ? 'wasp' : 'ant');
     }
   }
+  stepExpedition(dt);
 
   for (const a of ants.slice()) a.update(dt);
   updateEnemies(dt);
@@ -207,8 +253,11 @@ function step(dt) {
 
 function stepQueen(dt) {
   const Q = S.queen;
+  let groomers = 0;
+  for (const a of ants) if (a.grooming) groomers++;
+  const hatchSpeed = 1 + Math.min(1, 0.15 * groomers);   // grooming workers speed hatching
   for (let i = Q.eggs.length - 1; i >= 0; i--) {
-    Q.eggs[i] -= dt;
+    Q.eggs[i] -= dt * hatchSpeed;
     if (Q.eggs[i] <= 0) { Q.eggs.splice(i, 1); S.ants++; ants.push(new Ant('worker')); }
   }
   Q.waitingFood = false;
@@ -227,7 +276,8 @@ function stepFood(dt) {
   for (let i = foods.length - 1; i >= 0; i--) {
     const f = foods[i];
     f.age += dt;
-    if (f.age >= (f.trophy ? TROPHY_ROT : FOOD_ROT) && !f.claim) foods.splice(i, 1);
+    const life = f.trophy ? TROPHY_ROT : f.type.pile ? PILE_ROT : FOOD_ROT;
+    if (f.age >= life && !f.claim && !f.reserved) foods.splice(i, 1);
   }
 }
 

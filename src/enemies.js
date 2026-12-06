@@ -10,7 +10,9 @@ class Enemy {
   constructor(type, side) {
     const def = ENEMY_TYPES[type];
     this.type = type; this.def = def;
-    this.maxHp = def.hp * (1 + 0.3 * S.prestige); this.hp = this.maxHp;
+    // Tougher with each migration and as the colony grows.
+    this.sizeF = 1 + 0.02 * S.ants;
+    this.maxHp = def.hp * (1 + 0.3 * S.prestige) * this.sizeF; this.hp = this.maxHp;
     side = side || (Math.random() < 0.5 ? -1 : 1);
     this.x = side < 0 ? -6 : VW + 6;
     this.dir = side < 0 ? 1 : -1;
@@ -52,7 +54,7 @@ class Enemy {
     const range = this.def.flies ? 20 : 14;
     let best = null, bd = range;
     for (const a of ants) {
-      if (!a.surf) continue;
+      if (!a.surf || a.expPhase === 'away') continue;
       let d = Math.abs(a.x - this.x);
       if (a.role === 'soldier') d -= 6;        // soldiers draw aggro
       if (d < bd) { bd = d; best = a; }
@@ -95,7 +97,7 @@ function updateEnemies(dt) {
       enemies.splice(enemies.indexOf(e), 1);
       for (const a of ants) if (a.foe === e) a.foe = null;
       spawnPuff(e.x, e.y);
-      if (e.carrying) { e.carrying.claim = 0; e.carrying.x = clampX(e.x); foods.push(e.carrying); }
+      if (e.carrying) { e.carrying.claim = 0; e.carrying.reserved = 0; e.carrying.x = clampX(e.x); foods.push(e.carrying); }
       dropTrophy(e);
     } else if (e.offscreen()) {
       enemies.splice(enemies.indexOf(e), 1);
@@ -108,7 +110,7 @@ function updateEnemies(dt) {
 }
 
 function dropTrophy(e) {
-  const val = Math.round(TROPHY.val * e.def.trophy * (1 + 0.5 * S.doctrines.war));
+  const val = Math.round(TROPHY.val * e.def.trophy * e.sizeF * (1 + 0.5 * S.doctrines.war));
   stats.kills++; stats.trophies++;
   foods.push({ x: clampX(e.x), y: WALK_Y, type: TROPHY, trophy: true, val, age: 0, claim: 0 });
   showToast(`🏆 ${e.type === 'beetle' ? 'Beetle' : e.type === 'wasp' ? 'Wasp' : e.type === 'thief' ? 'Thief' : 'Raider'} slain! Trophy worth ${val}`);

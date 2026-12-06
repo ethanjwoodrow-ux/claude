@@ -139,6 +139,10 @@ function renderHUD() {
   if (S.t.poison > 0) pill(`🍄 ${Math.ceil(S.t.poison)}s`, 'rgba(112,32,164,0.92)');
   if (S.t.drought > 0) pill(`☀️ ${Math.ceil(S.t.drought)}s`, 'rgba(176,112,20,0.92)');
   if (S.t.aphid > 0) pill(`🌱 ${Math.ceil(S.t.aphid)}s`, 'rgba(40,140,40,0.9)');
+  const away = expeditionAway();
+  if (away) pill(`🧭 ${away} away`, 'rgba(40,110,130,0.9)');
+  let pots = 0; for (const a of ants) if (a.resting) pots++;
+  if (pots) pill(`🍯 +${(pots * HONEYPOT_RATE * foodMult()).toFixed(1)}/s`, 'rgba(150,100,20,0.88)');
   if (S.dig.job || S.dig.queue) pill(`⛏️ ${S.dig.job ? Math.floor(S.dig.job.prog * 100) + '%' : ''}${S.dig.queue ? ' +' + S.dig.queue : ''}`, 'rgba(126,84,32,0.9)');
 
   for (const b of HUD_BUTTONS) {

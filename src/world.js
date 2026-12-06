@@ -182,6 +182,13 @@ function drawFoodShape(c, id, x, y, k) {
       ell(c, 0, -1.6, 2.4, 2, '#E8C800');
       for (const dx of [-1, 0.3]) { c.fillStyle = '#222'; c.fillRect(dx, -3.4, 0.6, 3.6); }
       circ(c, 0, -1, 0.45, '#222'); break;
+    case 'apple':
+      circ(c, 0, -3, 3.4, t.col); circ(c, -1.2, -4.2, 1, 'rgba(255,200,180,0.7)');
+      line(c, 0, -6.2, 0.5, -7.6, 0.5, '#4A2A10'); ell(c, 1.6, -7, 1.3, 0.6, '#4CA030', -0.4); break;
+    case 'grasshopper':
+      ell(c, 0, -1.6, 4.4, 1.5, t.col); circ(c, 4.2, -1.9, 1.3, t.col); circ(c, 4.6, -2.3, 0.35, '#111');
+      line(c, -1, -2.6, -3.6, -5.2, 0.55, t.col); line(c, -3.6, -5.2, -5.6, -1, 0.5, t.col);
+      ell(c, -1, -2.6, 3.4, 0.9, t.hl, -0.15); break;
     case 'trophy':
       ell(c, 0, -1.8, 3, 2.2, t.col); ell(c, -0.8, -2.6, 1.2, 0.6, t.hl);
       line(c, 2.4, -1.4, 4.2, -1.4, 0.8, '#F4ECD8'); circ(c, 4.4, -1.8, 0.55, '#F4ECD8'); circ(c, 4.4, -1, 0.55, '#F4ECD8');
@@ -197,11 +204,15 @@ function drawAnt(c, a) {
   const big = a.role === 'soldier' || a.role === 'builder';
   drawAntBody(c, body, { leg: a.leg, big });
   if (a.role !== 'worker') ell(c, -4.4, 0, 1, 2.05, rgb(col));     // role band
+  if (a.resting) { ell(c, -4.8, 0, 3.5, 2.6, 'rgba(236,170,40,0.75)'); ell(c, -5.6, -1, 1.2, 0.6, 'rgba(255,236,170,0.8)'); }
   if (a.role === 'soldier') { line(c, 4.6, -0.8, 5.8, -0.2, 0.5, rgb(shade(body, 0.5))); line(c, 4.6, 0.8, 5.8, 0.2, 0.5, rgb(shade(body, 0.5))); }
   if (a.role === 'builder') ell(c, 0.6, -2, 1.3, 0.8, '#B88A50');
   if (a.role === 'nurse') ell(c, -1, -2.2, 0.9, 0.7, '#FFF4DC');
   if (a.role === 'farmer') ell(c, 0.6, -2.1, 1.1, 0.6, '#5CD04A', -0.4);
-  if (a.carry > 0) drawFoodShape(c, a.carryType || 'leaf', 6.4, 1.2, 0.75);
+  if (a.carry > 0) {
+    const piece = a.carryType === 'apple' || a.carryType === 'grasshopper';
+    drawFoodShape(c, a.carryType || 'leaf', 6.4, 1.2, piece ? 0.45 : 0.75);
+  }
   c.restore();
   if (a.role === 'soldier') {
     const f = Math.max(0, a.hp / a.maxHp);
@@ -260,7 +271,13 @@ function drawEnemy(c, e) {
 function drawFood(c, f) {
   const stale = !f.trophy && f.age > FOOD_STALE;
   if (stale) c.globalAlpha = 0.55;
-  drawFoodShape(c, f.trophy ? 'trophy' : f.type.id, f.x, f.y + 1, 1);
+  const k = f.type.pile ? 0.55 + 0.45 * f.portions / f.type.pile : 1;   // piles shrink as they're eaten
+  drawFoodShape(c, f.trophy ? 'trophy' : f.type.id, f.x, f.y + 1, k);
+  if (f.type.pile) {
+    c.font = `700 4.2px ${FONT}`; c.textAlign = 'center';
+    c.lineWidth = 1; c.strokeStyle = 'rgba(0,0,0,0.6)'; c.strokeText('×' + f.portions, f.x, f.y - 8);
+    c.fillStyle = '#FFFFFF'; c.fillText('×' + f.portions, f.x, f.y - 8); c.textAlign = 'left';
+  }
   if (stale) c.globalAlpha = 1;
   if (f.trophy) circ(c, f.x, f.y - 5 - Math.sin(Date.now() / 250) * 0.6, 0.6, 'rgba(255,224,90,0.9)');
   if (f.flagged) {   // skull warning placed by scouts
@@ -415,7 +432,7 @@ function renderWorld(ts) {
 
   for (const f of foods) drawFood(c, f);
   for (const e of enemies) drawEnemy(c, e);
-  for (const a of ants) drawAnt(c, a);
+  for (const a of ants) if (a.expPhase !== 'away' || a.task !== 'expedition') drawAnt(c, a);
   for (const p of particles) circ(c, p.x, p.y, 0.5, `rgba(${p.col},${Math.min(1, p.t * 2)})`);
 
   if (L < 1) { c.fillStyle = `rgba(10,16,48,${(1 - L) * 0.25})`; c.fillRect(0, SURFACE_Y - 9, VW, 13); }

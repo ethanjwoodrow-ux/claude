@@ -70,10 +70,11 @@ function layInterval() {
 function eggCost() { return Math.round((5 + 2 * S.ants) * (S.mode === 'breed' ? 2 : 1)); }
 const EGG_HATCH = 8;
 
-function foodCap() { return FOOD_BASE_CAP + S.upg.sniffer + 2 * S.doctrines.forager; }
+// Food supply grows with the workforce so extra ants always have something to fetch.
+function foodCap() { return FOOD_BASE_CAP + S.upg.sniffer + 2 * S.doctrines.forager + Math.floor(workerCount() / 3); }
 function foodRate() {
   const day = 0.75 + 0.5 * dayLight();   // +25% by day, −25% at night
-  return FOOD_BASE_RATE * (1 + 0.15 * S.upg.sniffer) * (1 + 0.25 * S.doctrines.forager) * day
+  return FOOD_BASE_RATE * (1 + 0.04 * workerCount()) * (1 + 0.15 * S.upg.sniffer) * (1 + 0.25 * S.doctrines.forager) * day
     * (S.t.drought > 0 ? 0.4 : 1);
 }
 

@@ -109,6 +109,9 @@ const FOOD_TYPES = [
   { id: 'berry',   val: 5,  w: 26,  col: '#BB1818', hl: '#FF5040', name: 'Berry' },
   { id: 'sugar',   val: 12, w: 7,   col: '#D8E8FF', hl: '#FFFFFF', name: 'Sugar', rare: true },
   { id: 'diamond', val: 60, w: 0.5, col: '#20AAFF', hl: '#A0DDFF', name: 'Dew Diamond', rare: true },
+  // Piles feed many trips, so several ants work them at once.
+  { id: 'apple',       val: 2, w: 3,   pile: 12, col: '#D02818', hl: '#FF7A5A', name: 'Fallen Apple' },
+  { id: 'grasshopper', val: 4, w: 1.5, pile: 8,  col: '#6A9A20', hl: '#B0D850', name: 'Dead Grasshopper' },
   // Bad food: carrying it triggers an effect. Scouts flag and remove it.
   { id: 'poison',  val: 0, w: 2.2, col: '#7010A8', hl: '#C050FF', name: 'Poison Shroom', bad: true },
   { id: 'rot',     val: 0, w: 1.6, col: '#5A3A08', hl: '#8A5A18', name: 'Rotten Food',   bad: true },
@@ -118,7 +121,8 @@ const FOOD_TYPES = [
 const TROPHY = { id: 'trophy', val: 20, col: '#C83040', hl: '#FF8090', name: 'Trophy' };
 const FOOD_BASE_CAP = 9;
 const FOOD_BASE_RATE = 0.5;    // spawns per second at base
-const FOOD_STALE = 30, FOOD_ROT = 45, TROPHY_ROT = 120;
+const FOOD_STALE = 30, FOOD_ROT = 45, TROPHY_ROT = 120, PILE_ROT = 90;
+const HONEYPOT_RATE = 0.06;   // food/s from each resting worker
 
 // ── Enemies ───────────────────────────────────────────────────
 const ENEMY_TYPES = {

@@ -32,7 +32,11 @@ class Ant {
   }
 
   release() {
-    if (this.tgt && this.tgt.claim === this.id) this.tgt.claim = 0;
+    const f = this.tgt;
+    if (f) {
+      if (f.type.pile) f.reserved = Math.max(0, (f.reserved || 0) - 1);
+      else if (f.claim === this.id) f.claim = 0;
+    }
     this.tgt = null;
   }
 
@@ -111,7 +115,7 @@ class Ant {
 
   // ── Per-frame update ──────────────────────────────────────
   update(dt) {
-    this.waiting = false;
+    this.waiting = false; this.resting = false; this.grooming = false; this.gardening = false;
     const ox = this.x, oy = this.y;
     if (this.frozen > 0) { this.frozen -= dt; this.waiting = true; return; }
     if (this.pinned > 0) { this.pinned -= dt; this.waiting = true; return; }
@@ -132,6 +136,7 @@ class Ant {
 
   // ── Workers ───────────────────────────────────────────────
   thinkWorker(dt) {
+    if (this.task === 'expedition') { this.expedition(dt); return; }
     if (this.carry > 0) {                       // heading home with food
       if (this.goNode(QUEEN_NODE, dt)) { addFood(this.carry); this.carry = 0; this.task = null; stats.delivered++; }
       return;
@@ -146,20 +151,63 @@ class Ant {
     this.forage(dt);
   }
 
+  // ── Chores for workers with nothing to fetch ──────────────
+  doChore(dt) {
+    if ((this.choreT -= dt) <= 0 || !choreValid(this)) {
+      const prev = this.chore;
+      this.choreT = 3; pickChore(this);
+      if (prev === 'dig' && this.chore !== 'dig' && this.task === 'digFace') this.task = null;
+    }
+    if (this.chore === 'dig') { this.dig(dt); return; }
+    if (this.chore === 'garden') { this.gardening = this.standAt(this.choreNode, dt); return; }
+    if (this.chore === 'groom') {
+      if (!this.goNodeLoose(QUEEN_NODE, dt)) return;
+      const q = nodeAt(QUEEN_NODE);
+      if (this.moveTo(q.x - 17 + (this.id % 7) * 2.4, q.y + 3.5, dt)) { this.waiting = true; this.grooming = true; this.facing = 1; }
+      return;
+    }
+    this.idleAtQueen(dt);
+    this.resting = this.waiting;
+    this.restT = this.resting ? (this.restT || 0) + dt : 0;
+  }
+
+  leaveChore() {
+    if (this.chore === 'dig' && this.task === 'digFace') this.task = null;
+    this.chore = null; this.choreT = 0; this.restT = 0;
+  }
+
+  // ── Expeditions: walk off-screen, return later with food ─
+  expedition(dt) {
+    const ex = this.exped;
+    if (this.expPhase === 'out') {
+      const edge = ex.side < 0 ? -8 : VW + 8;
+      if (!this.surf) { this.goSurface(ex.side < 0 ? 3 : VW - 3, dt); return; }
+      if (this.moveTo(edge, WALK_Y, dt)) this.expPhase = 'away';
+      return;
+    }
+    this.waiting = true;   // away: off-screen until the expedition returns
+  }
+
   flee() { this.release(); this.task = 'flee'; this.waitT = 2.5; }
 
   forage(dt) {
     if (this.tgt && (!foods.includes(this.tgt) || this.tgt.flagged || inStompZone(this.tgt.x))) this.release();
     if (!this.tgt) {
       const f = pickFood(this);
-      if (!f) { this.idleAtQueen(dt); return; }
-      this.tgt = f; f.claim = this.id;
+      if (!f) { this.doChore(dt); return; }
+      if (this.chore) this.leaveChore();
+      this.tgt = f;
+      if (f.type.pile) f.reserved = (f.reserved || 0) + 1; else f.claim = this.id;
     }
     if (this.goSurface(this.tgt.x, dt)) {
       const f = this.tgt;
-      this.tgt = null;
-      const i = foods.indexOf(f);
-      if (i >= 0) foods.splice(i, 1);
+      this.release();
+      if (f.type.pile) {   // piles feed many trips
+        if (--f.portions <= 0) { const i = foods.indexOf(f); if (i >= 0) foods.splice(i, 1); }
+      } else {
+        const i = foods.indexOf(f);
+        if (i >= 0) foods.splice(i, 1);
+      }
       if (f.type.bad) { applyBadFood(f, this); return; }
       this.carry = f.trophy ? f.val : f.type.val * carryMult();
       this.carryType = f.trophy ? 'trophy' : f.type.id;
@@ -295,15 +343,51 @@ function firstWorkerId() {
 function pickFood(a) {
   let best = null, bestScore = -Infinity;
   for (const f of foods) {
-    if (f.flagged || (f.claim && f.claim !== a.id) || inStompZone(f.x)) continue;
+    if (f.flagged || inStompZone(f.x)) continue;
+    if (f.type.pile ? (f.reserved || 0) >= Math.min(f.portions, 6) : (f.claim && f.claim !== a.id)) continue;
     const dist = Math.abs(f.x - a.x) + 10;
     let score;
     if (f.trophy) score = 1e6 - dist;                             // trophies first
     else if (S.research.pheromone) score = (f.type.bad ? 3 : f.type.val) / dist;
-    else score = -dist;
+    else score = -dist + (f.type.pile ? 25 : 0);                  // piles draw a crowd
     if (score > bestScore) { bestScore = score; best = f; }
   }
   return best;
+}
+
+// ── Chore assignment ──────────────────────────────────────────
+function choreCount(kind, node) {
+  let n = 0;
+  for (const a of ants) if (a.chore === kind && (node === undefined || a.choreNode === node)) n++;
+  return n;
+}
+function choreValid(a) {
+  if (a.chore === 'dig') return !!S.dig.job;
+  if (a.chore === 'groom') return S.queen.eggs.length > 0;
+  if (a.chore === 'garden') return S.chambers[a.choreNode] === 'fungus';
+  return a.chore === 'rest';
+}
+function pickChore(a) {
+  a.chore = null;
+  if (S.dig.job && choreCount('dig') < 3) { a.chore = 'dig'; return; }
+  if (S.queen.eggs.length && choreCount('groom') < Math.min(6, S.queen.eggs.length)) { a.chore = 'groom'; return; }
+  for (const n of chamberNodes('fungus')) if (choreCount('garden', n) < 2) { a.chore = 'garden'; a.choreNode = n; return; }
+  a.chore = 'rest';
+}
+
+// What every worker is up to (for the Colony tab breakdown).
+function workerJobs() {
+  const j = { foraging: 0, digging: 0, grooming: 0, gardening: 0, resting: 0, away: 0 };
+  for (const a of ants) {
+    if (a.role !== 'worker') continue;
+    if (a.task === 'expedition') j.away++;
+    else if (a.carry > 0 || a.tgt) j.foraging++;
+    else if (a.task === 'digFace' || a.chore === 'dig' || wantsToDig(a)) j.digging++;
+    else if (a.chore === 'groom') j.grooming++;
+    else if (a.chore === 'garden') j.gardening++;
+    else j.resting++;
+  }
+  return j;
 }
 
 function killAnt(a, why) {

@@ -31,7 +31,12 @@ function tabColony() {
   let digNote = `Next: ${S.dig.done % 4 === 3 ? '<b>room</b> (chamber slot)' : 'tunnel'} · depth: ${layer}`;
   if (S.dig.blocked) digNote = `<span class="short">No space at this depth — research deeper mining</span>`;
   const digger = S.roles.builder ? `${S.roles.builder} builder${S.roles.builder > 1 ? 's' : ''}` : '1 worker (slow — train builders)';
+  const j = workerJobs();
+  const jobs = [['🍎', j.foraging, 'foraging'], ['⛏️', j.digging, 'digging'], ['🥚', j.grooming, 'grooming eggs'],
+    ['🍄', j.gardening, 'gardening'], ['🍯', j.resting, 'resting'], ['🧭', j.away, 'away']]
+    .filter(x => x[1]).map(x => `${x[0]} ${x[1]} ${x[2]}`).join(' · ');
   let h = `<div class="row-info">🐜 ${workerCount()} workers · ${specialistCount()} specialists · cap ${antCap()}</div>`;
+  h += `<div class="note">${jobs}</div>`;
   h += `<button class="row ${S.food >= dc ? '' : 'locked'}" data-act="dig"><span class="ic">⛏️</span>
     <span class="lbl"><span class="nm">DIG TUNNEL ${S.dig.queue || S.dig.job ? `(${(S.dig.job ? 1 : 0) + S.dig.queue} queued)` : ''}</span>
     <span class="ds">${digNote} · dug by ${digger}</span></span><span class="ct">${fmt(dc)}🍎</span></button>`;
